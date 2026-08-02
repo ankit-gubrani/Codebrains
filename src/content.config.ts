@@ -13,7 +13,8 @@ const blogCollection = defineCollection({
     series: z.string().optional(),
     seriesLabel: z.string().optional(),
     part: z.number().optional(),
-    heroImage: z.string().optional()
+    heroImage: z.string().optional(),
+    audioFile: z.string().optional()
   })
 });
 

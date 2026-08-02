@@ -1,4 +1,4 @@
-# PRD: Introduce Astro to codebrains.co.in on GitHub Pages
+npm install && astro build# PRD: Introduce Astro to codebrains.co.in on GitHub Pages
 
 **Author:** Ankit Gubrani  
 **Status:** Draft  
