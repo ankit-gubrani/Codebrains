@@ -48,7 +48,8 @@
   document.addEventListener('DOMContentLoaded', function () {
     trackLinkClicks('.topnav .navbar-nav a', 'nav_link_click');
     trackLinkClicks('footer .footer-nav a', 'footer_link_click');
-    trackLinkClicks('.social.socialshare-icons a, footer .footer-social a', 'social_link_click');
+    trackLinkClicks('footer .footer-social a', 'social_link_click');
+    trackLinkClicks('.ai-summary.ai-summary-icons a', 'ai_summary_link_click');
     trackAudioPlayers();
   });
 })();
