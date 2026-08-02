@@ -54,6 +54,14 @@ const articleSchema = {
                     <time datetime={blogDate}>{formattedDate}</time>
                 </p>
                 <label class="eyebrow-blue"><strong>{frontmatter.seriesLabel}</strong></label>
+                {frontmatter.audioFile && (
+                  <div class="blog-audio-player">
+                    <span class="blog-audio-label">🎧 Listen to summary of this post</span>
+                    <audio controls src={frontmatter.audioFile}>
+                      Your browser does not support the audio element.
+                    </audio>
+                  </div>
+                )}
             </header>
             <div class="blog-content">
                 {frontmatter.heroImage && (

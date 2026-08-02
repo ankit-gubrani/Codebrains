@@ -4272,6 +4272,32 @@ Adapted from: http://blog.heyimcat.com/universal-signup-form/ */
 .blog-author-info {
     color: #154491;
 }
+
+.blog-audio-player {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 1.2rem;
+    padding: 14px 18px;
+    background: #f4f7fd;
+    border: 1px solid #dde6f7;
+    border-radius: 10px;
+}
+
+.blog-audio-label {
+    font-size: 1.4rem;
+    font-weight: 600;
+    color: #154491;
+    white-space: nowrap;
+}
+
+.blog-audio-player audio {
+    flex: 1 1 280px;
+    min-width: 0;
+    height: 40px;
+}
+
 .blog-split-content-wrapper {
   display: flex;
   align-items: center;
@@ -4376,6 +4402,7 @@ img.img-width-desktop-70 {
     display: flex;
     align-items: center;
     justify-content: center;
+    margin-bottom: 30px;
 }
 
 .blogs-intro-message {
