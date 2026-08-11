@@ -1,0 +1,241 @@
+---
+title: "No Handshake, No Problem: MCP Goes Fully Stateless"
+date: 2026-08-12
+series: "ai-building-blocks"
+seriesLabel: "AI Building Blocks for the Modern Web"
+part: 15
+description: "MCP's newest spec removes the session ID and initialize handshake, making every request stateless. Here's what changes, breaks, and how to migrate."
+ogImage: "/resources/assets/img/blog/2026/ai/no-handshake-no-problem-mcp-goes-fully-stateless/no-handshake-no-problem-mcp-goes-fully-stateless.png"
+heroImage: "/resources/assets/img/blog/2026/ai/no-handshake-no-problem-mcp-goes-fully-stateless/no-handshake-no-problem-mcp-goes-fully-stateless.png"
+audioFile: "/resources/assets/img/blog/2026/ai/no-handshake-no-problem-mcp-goes-fully-stateless/no-handshake-no-problem-mcp-goes-fully-stateless-podcast.wav"
+tags: ["MCP", "Model Context Protocol", "AI Infrastructure", "stateless architecture", "session management", "load balancing", "horizontal scaling", "serverless AI", "AI agents", "elicitation", "MCP extensions", "MCP Apps", "MCP Tasks", "OAuth 2.0", "OpenID Connect", "Client ID Metadata Documents", "CIMD", "Dynamic Client Registration", "enterprise authorization", "AI Building Blocks", "distributed systems", "protocol design", "AEM", "JSON-RPC", "API versioning"]
+canonicalUrl: "https://www.codebrains.co.in/blog/2026/ai/no-handshake-no-problem-mcp-goes-fully-stateless"
+---
+
+Here's a scenario anyone running MCP servers behind a load balancer will recognize immediately: you scale from one instance to three, and within minutes you start seeing `400 session not found` errors. Nothing is actually broken. The request just landed on an instance that never heard of the session the client was carrying.
+
+That single design flaw, a session ID that pins a client to one specific server instance, is what MCP's [newest spec update](https://blog.modelcontextprotocol.io/posts/2026-07-28/ "https://blog.modelcontextprotocol.io/posts/2026-07-28/") removes entirely. The protocol is now stateless by default. No handshake, no session header, no sticky routing. It also ships a formal extensions framework, real authorization hardening, and enough breaking changes that "just bump the package version" isn't going to cut it.
+
+If you need a refresher on what MCP actually is before diving into what changed, [our earlier post covers the fundamentals](https://www.codebrains.co.in/blog/2025/ai/model-context-protocol-the-universal-adapter-your-ai-stack-actually-needs "https://www.codebrains.co.in/blog/2025/ai/model-context-protocol-the-universal-adapter-your-ai-stack-actually-needs").
+
+## **A Session Only One Server Remembers**
+
+If you've ever debugged why users kept getting logged out at random after a second app server got added to the pool, you already know this story. It's the oldest scaling bug in web development: someone stores session state in the memory of the server process that created it. It works perfectly in staging, on one instance. It falls apart the moment traffic gets spread across more than one, because the next request can land on a server that has never heard of the session the first one just created.
+
+MCP's old `initialize` flow had exactly this shape. The client sent an `initialize` request, the server minted a session ID, and every subsequent call had to carry that ID along with it, trusting that whichever instance received the next request would be the same one that handled the first.
+
+That worked fine in a demo, one client, one server process, nothing to route between. It fell apart the moment you introduced anything resembling real infrastructure. A standard round-robin load balancer has no idea that request four needs to land on the same instance as request one, so routing it elsewhere means a session that instance has never seen. If the instance holding a session went down or got recycled during a deploy, every request after that failed until the client re-initialized. The usual fixes, sticky sessions, a shared Redis instance to look up session state across instances, are the same fixes teams have reached for since the earliest days of clustered web servers. They add latency, cost, and operational surface area for a problem that shouldn't need to exist at the protocol layer in the first place.
+
+None of this is a new class of bug. It's the same in-memory session trap that's caught out backend teams for two decades, just relocated from your application code into the protocol itself, where you didn't get a say in fixing it until now.
+
+<svg viewBox="0 0 760 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:760px;display:block;margin:2rem auto;font-family:inherit;">
+  <rect width="760" height="320" rx="12" fill="#0f172a"/>
+  <text x="380" y="36" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">Stateful Session vs Stateless Request</text>
+  <rect x="24" y="56" width="340" height="238" rx="10" fill="#1e293b" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="194" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#ef4444">Old Model: Stateful Session</text>
+  <text x="194" y="104" text-anchor="middle" font-size="11" fill="#94a3b8">(initialize + session ID)</text>
+  <rect x="52" y="116" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="194" y="134" text-anchor="middle" font-size="10" fill="#86efac">Familiar handshake pattern</text>
+  <text x="194" y="150" text-anchor="middle" font-size="10" fill="#86efac">Simple for a single instance</text>
+  <rect x="52" y="162" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="194" y="180" text-anchor="middle" font-size="10" fill="#fca5a5">Session pinned to one server</text>
+  <text x="194" y="196" text-anchor="middle" font-size="10" fill="#fca5a5">Needs sticky routing or Redis</text>
+  <rect x="52" y="208" width="284" height="70" rx="6" fill="#7f1d1d"/>
+  <text x="194" y="228" text-anchor="middle" font-size="10" fill="#fca5a5">Verdict:</text>
+  <text x="194" y="244" text-anchor="middle" font-size="10" fill="#fca5a5">Breaks under standard</text>
+  <text x="194" y="260" text-anchor="middle" font-size="10" fill="#fca5a5">horizontal scaling</text>
+  <rect x="396" y="56" width="340" height="238" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+  <text x="566" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#38bdf8">New Model: Stateless Request</text>
+  <text x="566" y="104" text-anchor="middle" font-size="11" fill="#94a3b8">(no handshake, no session ID)</text>
+  <rect x="424" y="116" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="566" y="134" text-anchor="middle" font-size="10" fill="#93c5fd">Every request self-contained</text>
+  <text x="566" y="150" text-anchor="middle" font-size="10" fill="#93c5fd">No setup call before the real one</text>
+  <rect x="424" y="162" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="566" y="180" text-anchor="middle" font-size="10" fill="#93c5fd">Any instance handles any request</text>
+  <text x="566" y="196" text-anchor="middle" font-size="10" fill="#93c5fd">State becomes your responsibility</text>
+  <rect x="424" y="208" width="284" height="70" rx="6" fill="#172554"/>
+  <text x="566" y="228" text-anchor="middle" font-size="10" fill="#93c5fd">Verdict:</text>
+  <text x="566" y="244" text-anchor="middle" font-size="10" fill="#93c5fd">Works with standard</text>
+  <text x="566" y="260" text-anchor="middle" font-size="10" fill="#93c5fd">round-robin load balancing</text>
+</svg>
+
+## **What Actually Changed**
+
+The new spec, dated 2026-07-28 (MCP versions are dates, not semver), ships two core proposals. **SEP 2575** removes the `initialize` and `initialized` handshake entirely. **SEP 2567** removes the MCP session ID header and the protocol-level session tied to it. The net effect: every request is now completely self-contained. There's no setup call before the real call, and no header the server needs to have seen before to make sense of what's coming in.
+
+A few other changes ride along with this shift, and each one is clearly modeled on things HTTP already solved decades ago. Two new headers, `MCP-Method` and `MCP-Name`, now sit in the HTTP header instead of being buried in the JSON body, so a gateway, rate limiter, or firewall can make routing and throttling decisions by reading headers alone, without parsing the payload. Capability negotiation moved into a `_meta` field on the request itself, and a new optional `server/discover` method lets a client learn what a server supports ahead of time. TTL and cache scope hints are now attached to tool, prompt, and resource list responses, again modeled directly on HTTP caching semantics.
+
+The change worth sitting with is elicitation. In the old model, if a server needed to ask "are you sure?" mid-call, it needed an open stream to push that question down to the client, a pattern where a user could get prompted out of nowhere for something they never explicitly asked for. That's both a bad experience and a real security smell. The new model turns this into an explicit request/response cycle: call a tool that needs confirmation, and the server returns an `input-required` result with a `request state` payload attached, essentially the full context of that call, serialized. The client surfaces the question, the user answers, and the client reissues the original call with the answer attached, echoing the request state back. Because that state is fully serialized and passed back explicitly, any instance behind your load balancer can pick up the resumed call. It doesn't have to be the instance that asked the question in the first place.
+
+Long-running work graduated to an official extension too. Tasks moved out of experimental status and now lives under the new extensions framework (`io.modelcontextprotocol/tasks`). A server writes the task state to a database, kicks off the async job, and immediately returns a response telling the client it's running. The client polls with `tasks/get`, or listens on a new `subscriptions/listen` stream it opts into per notification type, instead of holding a connection open and blocking the conversation.
+
+One more change is easy to skim past and annoying to find later: "resource not found" used to return a custom MCP error code, `-32002`. It now returns the standard JSON-RPC `-32602` ("Invalid Params") instead. If anything in your client or test suite pattern-matches on the literal `-32002` value, it will silently stop matching. Worth a dedicated grep across your codebase before you assume the migration is done.
+
+<svg viewBox="0 0 760 190" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:760px;display:block;margin:2rem auto;font-family:inherit;">
+  <rect width="760" height="190" rx="12" fill="#0f172a"/>
+  <text x="380" y="30" text-anchor="middle" font-size="14" font-weight="700" fill="#f8fafc">Elicitation: From Pushed Prompt to Request-Reissue Cycle</text>
+  <defs>
+    <marker id="arrS1" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto">
+      <path d="M1,1 L7,4 L1,7 Z" fill="#60a5fa"/>
+    </marker>
+  </defs>
+  <rect x="16" y="56" width="168" height="78" fill="#1e293b" rx="8" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="100" y="80" text-anchor="middle" fill="#93c5fd" font-size="11" font-weight="700">Tool Call</text>
+  <text x="100" y="98" text-anchor="middle" fill="#60a5fa" font-size="9">Needs user</text>
+  <text x="100" y="112" text-anchor="middle" fill="#60a5fa" font-size="9">confirmation</text>
+  <line x1="186" y1="95" x2="204" y2="95" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrS1)"/>
+  <rect x="206" y="56" width="168" height="78" fill="#1e293b" rx="8" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="290" y="80" text-anchor="middle" fill="#93c5fd" font-size="11" font-weight="700">input-required</text>
+  <text x="290" y="98" text-anchor="middle" fill="#60a5fa" font-size="9">Server returns request</text>
+  <text x="290" y="112" text-anchor="middle" fill="#60a5fa" font-size="9">state, serialized</text>
+  <line x1="376" y1="95" x2="394" y2="95" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrS1)"/>
+  <rect x="396" y="56" width="168" height="78" fill="#1e293b" rx="8" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="480" y="80" text-anchor="middle" fill="#93c5fd" font-size="11" font-weight="700">User Answers</text>
+  <text x="480" y="98" text-anchor="middle" fill="#60a5fa" font-size="9">Client surfaces the</text>
+  <text x="480" y="112" text-anchor="middle" fill="#60a5fa" font-size="9">question, gets a reply</text>
+  <line x1="566" y1="95" x2="584" y2="95" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrS1)"/>
+  <rect x="586" y="56" width="158" height="78" fill="#14532d" rx="8" stroke="#22c55e" stroke-width="2"/>
+  <text x="665" y="80" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">Reissue</text>
+  <text x="665" y="98" text-anchor="middle" fill="#4ade80" font-size="9">Any instance can</text>
+  <text x="665" y="112" text-anchor="middle" fill="#4ade80" font-size="9">complete the call</text>
+</svg>
+
+## **A Real Extensions Framework, Not Just Tasks**
+
+This release also formalizes something MCP didn't really have before: a proper, versioned way to add capabilities without changing the core protocol. Extensions are identified by reverse-DNS style IDs, negotiated explicitly between client and server, and allowed to version independently of the spec itself. New capabilities can stabilize in their own lane instead of forcing a core protocol bump every time someone wants to ship something new.
+
+**MCP Apps** lets a server ship an actual interactive UI, HTML rendered inside a sandboxed iframe on the client side, rather than just returning text or structured data for the model to describe. Tools declare their UI templates upfront, so a host application can prefetch, cache, and security-review them before anything actually runs. Every action a user takes inside that UI still goes through the same JSON-RPC audit and consent path as a direct tool call, so the security model doesn't get any looser just because there's now a rendered surface involved.
+
+**Tasks**, covered above, is the other extension graduating out of the core spec in this release, alongside long-running work handling. A third extension, Enterprise Managed Authorization, is named in the spec alongside these two, aimed at organizations that need to govern access across MCP servers they don't directly control.
+
+<svg viewBox="0 0 760 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:760px;display:block;margin:2rem auto;font-family:inherit;">
+  <rect width="760" height="320" rx="12" fill="#0f172a"/>
+  <text x="380" y="30" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">MCP's New Extensions Framework</text>
+  <defs>
+    <marker id="arrS2" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto">
+      <path d="M1,1 L7,4 L1,7 Z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="260" y="48" width="240" height="52" rx="8" fill="#1e293b" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="380" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#a5b4fc">MCP Core Protocol</text>
+  <text x="380" y="88" text-anchor="middle" font-size="10" fill="#64748b">Stateless, self-contained requests</text>
+  <line x1="300" y1="100" x2="180" y2="150" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <line x1="380" y1="100" x2="380" y2="150" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <line x1="460" y1="100" x2="580" y2="150" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <rect x="80" y="152" width="200" height="60" rx="8" fill="#1e293b" stroke="#06b6d4" stroke-width="1.5"/>
+  <text x="180" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#22d3ee">MCP Apps</text>
+  <text x="180" y="194" text-anchor="middle" font-size="9" fill="#64748b">Sandboxed, server-rendered UI</text>
+  <rect x="280" y="152" width="200" height="60" rx="8" fill="#1e293b" stroke="#06b6d4" stroke-width="1.5"/>
+  <text x="380" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#22d3ee">Tasks</text>
+  <text x="380" y="194" text-anchor="middle" font-size="9" fill="#64748b">Async work, poll or subscribe</text>
+  <rect x="480" y="152" width="200" height="60" rx="8" fill="#1e293b" stroke="#06b6d4" stroke-width="1.5"/>
+  <text x="580" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#22d3ee">Enterprise Managed Auth</text>
+  <text x="580" y="194" text-anchor="middle" font-size="9" fill="#64748b">Cross-org access governance</text>
+  <line x1="180" y1="212" x2="280" y2="262" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <line x1="380" y1="212" x2="380" y2="262" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <line x1="580" y1="212" x2="480" y2="262" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrS2)"/>
+  <rect x="230" y="264" width="300" height="44" rx="8" fill="#14532d" stroke="#22c55e" stroke-width="2"/>
+  <text x="380" y="290" text-anchor="middle" font-size="11" font-weight="700" fill="#86efac">Each versions independently. No core bump required.</text>
+</svg>
+
+## **What If You Actually Need State?**
+
+This is the question every engineer asks the moment "stateless" gets mentioned, and the answer is refreshingly boring: you handle it the same way HTTP APIs have handled it for thirty years. If a tool needs to track something across calls, say a shopping basket, it mints an explicit handle: a basket ID, a session token, whatever makes sense for the domain. That handle gets passed back as an ordinary argument on later tool calls.
+
+State management moves from being the protocol's job to being your application's job, which is exactly where most of us would want that decision to live anyway. You get to choose the storage, the expiry policy, and the consistency model instead of inheriting whatever the protocol assumed on your behalf.
+
+## **Authorization Gets Genuinely Enterprise-Ready**
+
+Authorization wasn't just left alone here, it got real hardening, and it's arguably the change with the biggest long-term impact for teams running MCP behind corporate identity providers.
+
+The headline is a formal move away from Dynamic Client Registration (DCR) toward **Client ID Metadata Documents (CIMD)**. Under the old model, DCR expected a client to register itself with an authorization server programmatically, an approach that never mapped cleanly onto how enterprise identity providers like Entra or Okta actually expect clients to be provisioned. CIMD flips that: a client publishes its identity as a metadata document the authorization server can fetch, which lines up far more closely with how OAuth 2.0 and OpenID Connect already work in production enterprise environments. DCR isn't gone, it's retained for backward compatibility with authorization servers that haven't adopted CIMD yet, but it's formally deprecated and on the same twelve-month clock as everything else marked for removal.
+
+Alongside that, issuer validation per RFC 9207 is now required, closing off a category of token confusion attacks where a client could be tricked into trusting a token from the wrong authorization server. If you're running MCP servers that authenticate against enterprise identity providers, this is the part of the release worth reading line by line, not just skimming the summary.
+
+<svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:760px;display:block;margin:2rem auto;font-family:inherit;">
+  <rect width="760" height="300" rx="12" fill="#0f172a"/>
+  <text x="380" y="36" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">DCR vs CIMD: How Clients Prove Who They Are</text>
+  <rect x="24" y="56" width="340" height="218" rx="10" fill="#1e293b" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="194" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#ef4444">Dynamic Client Registration</text>
+  <text x="194" y="104" text-anchor="middle" font-size="11" fill="#94a3b8">(programmatic self-registration)</text>
+  <rect x="52" y="116" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="194" y="134" text-anchor="middle" font-size="10" fill="#86efac">Simple for open ecosystems</text>
+  <text x="194" y="150" text-anchor="middle" font-size="10" fill="#86efac">Still works today</text>
+  <rect x="52" y="162" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="194" y="180" text-anchor="middle" font-size="10" fill="#fca5a5">Doesn't map to Entra, Okta</text>
+  <text x="194" y="196" text-anchor="middle" font-size="10" fill="#fca5a5">Formally deprecated</text>
+  <rect x="52" y="208" width="284" height="56" rx="6" fill="#7f1d1d"/>
+  <text x="194" y="228" text-anchor="middle" font-size="10" fill="#fca5a5">Verdict:</text>
+  <text x="194" y="244" text-anchor="middle" font-size="10" fill="#fca5a5">Backward compatibility only,</text>
+  <text x="194" y="260" text-anchor="middle" font-size="10" fill="#fca5a5">on a 12-month clock</text>
+  <rect x="396" y="56" width="340" height="218" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+  <text x="566" y="84" text-anchor="middle" font-size="13" font-weight="700" fill="#38bdf8">Client ID Metadata Documents</text>
+  <text x="566" y="104" text-anchor="middle" font-size="11" fill="#94a3b8">(fetchable identity document)</text>
+  <rect x="424" y="116" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="566" y="134" text-anchor="middle" font-size="10" fill="#93c5fd">Matches OAuth 2.0 / OIDC</text>
+  <text x="566" y="150" text-anchor="middle" font-size="10" fill="#93c5fd">as enterprises already run it</text>
+  <rect x="424" y="162" width="284" height="40" rx="6" fill="#0f172a"/>
+  <text x="566" y="180" text-anchor="middle" font-size="10" fill="#93c5fd">Requires IdP adoption</text>
+  <text x="566" y="196" text-anchor="middle" font-size="10" fill="#93c5fd">Pairs with RFC 9207 issuer checks</text>
+  <rect x="424" y="208" width="284" height="56" rx="6" fill="#172554"/>
+  <text x="566" y="228" text-anchor="middle" font-size="10" fill="#93c5fd">Verdict:</text>
+  <text x="566" y="244" text-anchor="middle" font-size="10" fill="#93c5fd">The path forward for</text>
+  <text x="566" y="260" text-anchor="middle" font-size="10" fill="#93c5fd">enterprise identity</text>
+</svg>
+
+## **The Deprecation Policy Is Now a Real Policy**
+
+Previous MCP releases handled deprecation informally. This one formalizes it: every feature now moves through an explicit **Active → Deprecated → Removed** lifecycle, with a minimum twelve-month window at each stage before anything can actually disappear.
+
+Three core primitives get marked deprecated in this release under that new policy: Roots, Sampling, and Logging. They keep working, they'll keep working for at least a year, and new implementations simply shouldn't build on them going forward. The legacy HTTP+SSE transport is on the same kind of dated offramp. If any of your servers still lean on these, there's no need to panic, but it's worth adding them to your backlog rather than assuming they're permanent.
+
+## **What This Update Actually Fixes**
+
+For anyone who has actually operated MCP servers rather than just building against them locally, the upside here is substantial. Standard load balancing just works again: round robin, least connections, whatever your infrastructure already does for every other stateless HTTP service now works for MCP too, with no sticky sessions and no shared state store just to hold session lookups.
+
+Failure recovery gets simpler, too. If an instance crashes or gets recycled during a deploy, the load balancer routes the next request to a healthy instance and the client never notices, because there was never any per-instance state to lose. Serverless deployment becomes genuinely viable: on something like Cloudflare Workers or Cloud Run, a server no longer needs to sit up 24/7 holding a connection open, and can scale to zero when nobody's using it. Cloudflare's own writeup on this update notes that MCP no longer requires durable objects to speak the protocol at all, a meaningful simplification if you were previously reaching for that just to satisfy the session model.
+
+The bigger story is that the infrastructure gets boring, in the good way. MCP now behaves like a normal HTTP API. Your existing gateways, rate limiters, observability stack, and load balancers already know how to deal with it. You're not maintaining a special case for one protocol anymore.
+
+## **What This Update Actually Costs**
+
+None of this comes free, and it's worth being honest about the cost side before you schedule the upgrade. The handshake is gone. The session header is gone. If your servers or clients depend on either, this isn't a drop-in update, expect real code changes, not a version bump.
+
+State becomes your responsibility, fully. You now own the storage, the expiry, and the lookup logic for anything that used to ride along on the session. For teams that leaned on the protocol's session as a convenient place to stash context, that convenience is gone. Moving to the request state and reissue model is a real design change to how your tools handle confirmation and follow-up questions.
+
+Most SDKs have also taken a major version bump to support this. If you're on TypeScript, the monolithic SDK package has been split into separate client and server libraries, alongside a codemod for the standard API renames, useful, but still a migration project, not a config change. And auth migration isn't optional if you're on enterprise identity: moving from DCR to CIMD, and adding issuer validation, is real work if your MCP servers sit behind Entra, Okta, or similar. It's not a breaking change in the sense of "your server stops working today," but it is work you'll eventually need to do to stay off a deprecated path.
+
+The one piece of good news on timing: deprecated features get a minimum twelve-month window before removal. There's no reason to treat this as a fire drill.
+
+## **How to Sequence the Upgrade**
+
+If you're running MCP servers as part of a production stack, here's a reasonably sane way to sequence this rather than reacting to it all at once. Start by auditing what you're actually running: which servers rely on session state today, and what are they using it for? Separate "genuinely needs cross-call state" from "was just convenient because the session was there." A lot of usage will fall into the second bucket, and that's the easy part of the migration.
+
+For anything that genuinely needs state across calls, decide now what the handle looks like and where it lives, the same design decision you'd make for any stateless API. If you built sticky sessions or a shared Redis lookup specifically to work around MCP's old session model, this update is your chance to remove that operational overhead entirely and go back to standard routing. Rebuild your elicitation flows deliberately rather than as a mechanical find-and-replace, since the shift from a pushed prompt to a request state and reissue cycle changes where in your code that logic naturally lives.
+
+Check what your caching hints actually enable, too. If you're running MCP servers behind anything like a dispatcher or edge cache layer, similar in spirit to how [an AEM instance already thinks about exposing structured content to agents](https://www.codebrains.co.in/blog/2026/ai/when-aem-meets-ai-mcp-turning-content-management-into-conversation "https://www.codebrains.co.in/blog/2026/ai/when-aem-meets-ai-mcp-turning-content-management-into-conversation"), the new TTL and cache scope hints on tool and resource lists give you a real, protocol-level signal to build caching policy around, instead of guessing at freshness.
+
+Grep for the error code before you assume you're done, a hardcoded `-32002` is the kind of change that passes CI cleanly and then breaks quietly in production weeks later. Start the CIMD conversation with whoever owns your identity provider now, even if you don't migrate immediately. DCR still works today, but you don't want to be the team scrambling in month eleven of a twelve-month deprecation window. And budget real migration time for the SDK changes: even with codemods available, treat this like any other major version SDK migration, run it through your normal review and testing process rather than merging a generated diff. With a twelve-month deprecation window, there's no operational reason to treat any of this as urgent.
+
+<svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:760px;display:block;margin:2rem auto;font-family:inherit;">
+  <rect width="760" height="300" rx="12" fill="#f8fafc"/>
+  <text x="380" y="34" text-anchor="middle" font-size="15" font-weight="700" fill="#1e293b">A Sane Sequence for the Migration</text>
+  <rect x="40" y="54" width="680" height="40" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="60" y="79" font-size="11" fill="#1e293b">1. Audit which servers rely on session state, and what for.</text>
+  <rect x="40" y="100" width="680" height="40" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="60" y="125" font-size="11" fill="#1e293b">2. Map genuine cross-call state needs to explicit handles.</text>
+  <rect x="40" y="146" width="680" height="40" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="60" y="171" font-size="11" fill="#1e293b">3. Remove sticky routing or shared session stores you no longer need.</text>
+  <rect x="40" y="192" width="680" height="40" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="60" y="217" font-size="11" fill="#1e293b">4. Rebuild elicitation around the request state and reissue cycle.</text>
+  <rect x="40" y="238" width="680" height="40" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="60" y="263" font-size="11" fill="#1e293b">5. Grep for hardcoded -32002 and start the CIMD conversation with your IdP owner.</text>
+</svg>
+
+## **What's Next**
+
+This update is a good reminder that a lot of what looks like "AI protocol design" is really just distributed systems design wearing a new name. Session affinity, stateless request handling, async task polling, none of this is new territory if you've built scalable backend systems before. MCP just had to relearn it in public.
+
+If you're running MCP servers as part of an AEM-driven content or commerce stack, this is worth pairing with how you're already thinking about exposing structured content to agents. The same discipline that makes an AEM instance conversational over MCP is exactly what makes this migration straightforward rather than painful.
+
+What's your MCP server footprint looking like right now, mostly experimental, or already carrying real production traffic? Connect with me on [LinkedIn](https://www.linkedin.com/in/ankitgubrani/ "https://www.linkedin.com/in/ankitgubrani/") if you want to compare notes or be notified when the next post goes live.
